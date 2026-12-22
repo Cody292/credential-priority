@@ -60,7 +60,9 @@ func (r *Runtime) runProductionTask(ctx context.Context, request TaskRequest) er
 	if err := store.SaveAtomic(ctx); err != nil {
 		return err
 	}
-	plan := priority.PlanFreshOnly(credentials, evidence, priorityOptions(request.Config, now))
+	options := priorityOptions(request.Config, now)
+	options.OwnedDisabled = ownedDisabledFromStore(store, credentials)
+	plan := priority.PlanFreshOnly(credentials, evidence, options)
 	plan = withProbeFailureTemporaryDisables(plan, evidence)
 	if request.Trigger == TriggerManual {
 		result := apply.Result{Snapshot: apply.Snapshot(plan)}
@@ -79,6 +81,12 @@ func (r *Runtime) runProductionTask(ctx context.Context, request TaskRequest) er
 	}
 	result, err := apply.Apply(ctx, apply.Request{Host: client, Auditor: r, Plan: plan, ReportSkippedPlan: true})
 	if err != nil {
+		return err
+	}
+	if err := persistDisabledOwnership(ctx, store, plan, result); err != nil {
+		return err
+	}
+	if err := store.SaveAtomic(ctx); err != nil {
 		return err
 	}
 	providerEntries := runHistoryProvidersFromResult(result)
@@ -134,6 +142,7 @@ func (r *Runtime) runAutoParallelProviders(ctx context.Context, request TaskRequ
 	type providerResult struct {
 		provider core.Provider
 		result   apply.Result
+		plan     priority.Plan
 		err      error
 	}
 	results := make(chan providerResult, len(providers))
@@ -163,10 +172,12 @@ func (r *Runtime) runAutoParallelProviders(ctx context.Context, request TaskRequ
 				results <- providerResult{provider: provider, err: err}
 				return
 			}
-			plan := priority.PlanFreshOnly(credentials, evidence, priorityOptions(request.Config, now))
+			options := priorityOptions(request.Config, now)
+			options.OwnedDisabled = ownedDisabledFromStore(store, credentials)
+			plan := priority.PlanFreshOnly(credentials, evidence, options)
 			plan = withProbeFailureTemporaryDisables(plan, evidence)
 			result, err := apply.Apply(ctx, apply.Request{Host: client, Auditor: r, Plan: plan, ReportSkippedPlan: true})
-			results <- providerResult{provider: provider, result: result, err: err}
+			results <- providerResult{provider: provider, result: result, plan: plan, err: err}
 		}()
 	}
 	wg.Wait()
@@ -193,6 +204,9 @@ func (r *Runtime) runAutoParallelProviders(ctx context.Context, request TaskRequ
 		succeeded += item.result.Succeeded
 		failed += item.result.Failed
 		skipped += item.result.Skipped
+		if err := persistDisabledOwnership(ctx, store, item.plan, item.result); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("%s: %w", item.provider, err)
+		}
 		parts = append(parts, fmt.Sprintf("%s attempted=%d succeeded=%d failed=%d skipped=%d", item.provider, item.result.Attempted, item.result.Succeeded, item.result.Failed, item.result.Skipped))
 		providerEntries = append(providerEntries, RunHistoryProvider{
 			Name:      string(item.provider),
@@ -347,7 +361,9 @@ func withProbeFailureTemporaryDisables(plan priority.Plan, evidence []priority.P
 			continue
 		}
 		plan.Items[index].Disabled = true
+		plan.Items[index].DisabledOwned = true
 		plan.Items[index].Reason = "failedQuotaFetch"
+		// 本轮因 probe failure 新禁用属于插件触发 → Owned=true（后续 fresh 正额度可按方案1解禁）。
 	}
 	changeIndex := make(map[string]int, len(plan.Changes))
 	for index, change := range plan.Changes {
@@ -569,7 +585,7 @@ func scheduleOptions(cfg config.Config, now time.Time) schedule.Options {
 }
 
 func priorityOptions(cfg config.Config, now time.Time) priority.Options {
-	options := priority.Options{Now: now, MaxPriority: 100, MinChange: cfg.MinChange, PaidFirst: true, ResetBoostWithin: 24 * time.Hour, ResetBoost: 50}
+	options := priority.Options{Now: now, MaxPriority: 100, MinChange: cfg.MinChange, PaidFirst: true, ResetBoostWithin: 24 * time.Hour, ResetBoost: 50, PreserveExternalDisabled: cfg.PreserveExternalDisabled}
 	if cfg.PriorityRules.Enabled {
 		freeDepletedPriority := cfg.PriorityRules.Codex.FreeDepletedPriority
 		freeDepletedDisabled := cfg.PriorityRules.Codex.FreeDepletedDisabled
@@ -598,6 +614,42 @@ func priorityOptions(cfg config.Config, now time.Time) priority.Options {
 		options.XAIMonthlyAndWeeklyDepletedDisabled = &xaiMonthlyWeeklyDisabled
 	}
 	return options
+}
+
+// ownedDisabledFromStore 从状态缓存构建 auth_index → 本插件是否拥有硬禁用的映射，
+// 仅把 DisabledOwned=true 的条目放入（缺省视为非本插件拥有）。
+func ownedDisabledFromStore(store *state.Store, credentials []core.Credential) map[string]bool {
+	owned := make(map[string]bool, len(credentials))
+	for _, credential := range credentials {
+		entry, ok := store.GetEntry(credential.AuthIndex, "")
+		if ok && entry.DisabledOwned {
+			owned[credential.AuthIndex] = true
+		}
+	}
+	return owned
+}
+
+// persistDisabledOwnership 把本轮成功的 Disabled 写入结果对应的归属回写 store：
+// 仅对 apply 成功且实际尝试过 PatchDisabled 的变更调用 MarkDisabledOwnership。
+// 调用方随后统一 SaveAtomic。
+func persistDisabledOwnership(ctx context.Context, store *state.Store, plan priority.Plan, result apply.Result) error {
+	ownedByAuth := make(map[string]bool, len(plan.Items))
+	for _, item := range plan.Items {
+		ownedByAuth[item.Credential.AuthIndex] = item.DisabledOwned
+	}
+	for _, change := range result.Changes {
+		if change.Status != apply.ChangeStatusSuccess || !change.DisabledAttempted {
+			continue
+		}
+		owned, ok := ownedByAuth[change.RetryAuthIndex]
+		if !ok {
+			continue
+		}
+		if err := store.MarkDisabledOwnership(ctx, change.RetryAuthIndex, owned); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func probePolicy(cacheTTL time.Duration) state.ProbePolicy {

@@ -50,6 +50,8 @@ type Entry struct {
 	QuotaFailTimes  []time.Time `json:"quota_fail_times,omitempty"`  // xAI 429 失败时间戳队列
 	// LongWindowResetAt 是 xAI OAuth 周账单容量重置时刻（可选）；usage 写路径必须保留。
 	LongWindowResetAt time.Time `json:"long_window_reset_at,omitempty"`
+	// DisabledOwned 标记禁用是否由本插件（所有权）施加，用于恢复时只回滚自己的禁用。
+	DisabledOwned bool `json:"disabled_owned,omitempty"`
 }
 
 // ProbePolicy 定义状态缓存何时必须重新 fresh probe。
@@ -206,6 +208,7 @@ func (s *Store) MarkProbeSuccess(ctx context.Context, success ProbeSuccess) erro
 		XAIDepletedKind:   success.XAIDepletedKind,
 		QuotaFailTimes:    utcTimes(success.QuotaFailTimes),
 		LongWindowResetAt: utcOrZero(success.LongWindowResetAt),
+		DisabledOwned:     prev.DisabledOwned,
 	}
 	if success.PreserveLongWindow && entry.LongWindowResetAt.IsZero() {
 		entry.LongWindowResetAt = prev.LongWindowResetAt
@@ -245,6 +248,22 @@ func (s *Store) UpsertXAIPolicy(ctx context.Context, authIndex string, mutate fu
 	entry.Provider = core.ProviderXAI
 	entry.AuthIndex = authIndexKey(authIndex)
 	mutate(&entry)
+	s.entries[key] = entry
+	return nil
+}
+
+// MarkDisabledOwnership 按 auth_index 写入禁用归属标记，保留其它字段。
+func (s *Store) MarkDisabledOwnership(ctx context.Context, authIndex string, owned bool) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("mark disabled ownership context: %w", err)
+	}
+	key := entryKey(authIndex, "")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry := s.entries[key]
+	entry.SchemaVersion = SchemaVersion
+	entry.AuthIndex = authIndexKey(authIndex)
+	entry.DisabledOwned = owned
 	s.entries[key] = entry
 	return nil
 }
