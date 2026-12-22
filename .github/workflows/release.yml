@@ -28,6 +28,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - name: Create release
         shell: bash
@@ -46,7 +48,7 @@ jobs:
           git fetch --force --depth=1 origin "refs/tags/${tag}:refs/tags/${tag}"
           tag_sha="$(git rev-parse "${tag}^{commit}")"
           head_sha="$(git rev-parse HEAD)"
-          if [ "$tag_sha" != "$head_sha" ]; then
+          if [ "$tag_sha" != "$head_sha" ] && [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
             echo "release tag must point to current workflow commit" >&2
             exit 1
           fi
@@ -96,6 +98,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -136,7 +140,7 @@ jobs:
           git fetch --force --depth=1 origin "refs/tags/${tag}:refs/tags/${tag}"
           tag_sha="$(git rev-parse "${tag}^{commit}")"
           head_sha="$(git rev-parse HEAD)"
-          if [ "$tag_sha" != "$head_sha" ]; then
+          if [ "$tag_sha" != "$head_sha" ] && [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
             echo "release tag must point to current workflow commit" >&2
             exit 1
           fi
@@ -152,6 +156,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -210,7 +216,7 @@ jobs:
           git fetch --force --depth=1 origin "refs/tags/${tag}:refs/tags/${tag}"
           $tagSha = (git rev-parse "${tag}^{commit}").Trim()
           $headSha = (git rev-parse HEAD).Trim()
-          if ($tagSha -ne $headSha) {
+          if ($tagSha -ne $headSha -and $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
             throw "release tag must point to current workflow commit"
           }
           gh release upload $tag dist/*.zip --clobber
@@ -225,6 +231,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -273,7 +281,7 @@ jobs:
           git fetch --force --depth=1 origin "refs/tags/${tag}:refs/tags/${tag}"
           tag_sha="$(git rev-parse "${tag}^{commit}")"
           head_sha="$(git rev-parse HEAD)"
-          if [ "$tag_sha" != "$head_sha" ]; then
+          if [ "$tag_sha" != "$head_sha" ] && [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
             echo "release tag must point to current workflow commit" >&2
             exit 1
           fi
@@ -289,6 +297,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - name: Build package
         uses: vmactions/freebsd-vm@v1
@@ -332,7 +342,7 @@ jobs:
           git fetch --force --depth=1 origin "refs/tags/${tag}:refs/tags/${tag}"
           tag_sha="$(git rev-parse "${tag}^{commit}")"
           head_sha="$(git rev-parse HEAD)"
-          if [ "$tag_sha" != "$head_sha" ]; then
+          if [ "$tag_sha" != "$head_sha" ] && [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
             echo "release tag must point to current workflow commit" >&2
             exit 1
           fi
@@ -353,6 +363,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - name: Generate checksums and release notes
         shell: bash
@@ -373,7 +385,7 @@ jobs:
           git fetch --force --depth=1 origin "refs/tags/${tag}:refs/tags/${tag}"
           tag_sha="$(git rev-parse "${tag}^{commit}")"
           head_sha="$(git rev-parse HEAD)"
-          if [ "$tag_sha" != "$head_sha" ]; then
+          if [ "$tag_sha" != "$head_sha" ] && [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
             echo "release tag must point to current workflow commit" >&2
             exit 1
           fi
