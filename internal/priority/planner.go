@@ -32,6 +32,10 @@ type Options struct {
 	PaidFirst                           bool
 	ResetBoostWithin                    time.Duration
 	ResetBoost                          int
+	// PreserveExternalDisabled：true 时本轮不改 Disabled，也不改归属。
+	PreserveExternalDisabled bool
+	// OwnedDisabled：auth_index → 本插件是否拥有当前硬禁用。
+	OwnedDisabled map[string]bool
 }
 
 // ProbeEvidence 是本轮 probe 产出的排序证据；EvidenceFresh=false 时不得驱动变更。
@@ -79,9 +83,11 @@ const (
 
 // PlanItem 表示单个凭证在本轮规划后的目标状态。
 type PlanItem struct {
-	Credential        core.Credential
-	Priority          int
-	Disabled          bool
+	Credential core.Credential
+	Priority   int
+	Disabled   bool
+	// DisabledOwned 是本轮决策后的归属，供 runtime 持久化。
+	DisabledOwned     bool
 	PlanType          core.PlanType
 	ResetAt           *time.Time
 	Remaining         *int64
@@ -141,18 +147,19 @@ func initialItems(credentials []core.Credential, evidenceByAuthIndex map[string]
 	items := make([]PlanItem, len(credentials))
 	for index, credential := range credentials {
 		item := PlanItem{
-			Credential: credential,
-			Priority:   credential.Priority,
-			Disabled:   credential.Disabled,
-			PlanType:   credential.PlanType,
-			Reason:     "keep current state",
+			Credential:    credential,
+			Priority:      credential.Priority,
+			Disabled:      credential.Disabled,
+			DisabledOwned: ownedDisabled(options, credential.AuthIndex),
+			PlanType:      credential.PlanType,
+			Reason:        "keep current state",
 		}
 		evidence, ok := evidenceByAuthIndex[credential.AuthIndex]
 		if ok {
 			if isXAIAuthInvalid(credential, evidence) {
 				item.EvidenceFresh = true
 				item.Priority = -1
-				item.Disabled = true
+				applyDisabled(&item, true, options)
 				item.Reason = "xai auth invalid"
 			} else if isCodexFreeDepleted(credential, evidence) {
 				item.PlanType = evidence.PlanType
@@ -161,7 +168,7 @@ func initialItems(credentials []core.Credential, evidenceByAuthIndex map[string]
 				item.LongWindowResetAt = evidence.LongWindowResetAt
 				item.EvidenceFresh = true
 				item.Priority = codexFreeDepletedPriority(options)
-				item.Disabled = credential.Disabled || codexFreeDepletedDisabled(options)
+				applyDisabled(&item, credential.Disabled || codexFreeDepletedDisabled(options), options)
 				item.Reason = "fresh remaining depleted"
 			} else if isCodexPaidDepleted(credential, evidence) {
 				item.PlanType = evidence.PlanType
@@ -170,7 +177,7 @@ func initialItems(credentials []core.Credential, evidenceByAuthIndex map[string]
 				item.LongWindowResetAt = evidence.LongWindowResetAt
 				item.EvidenceFresh = true
 				item.Priority = codexFreeDepletedPriority(options)
-				item.Disabled = credential.Disabled || codexPaidDepletedDisabled(options)
+				applyDisabled(&item, credential.Disabled || codexPaidDepletedDisabled(options), options)
 				item.Reason = "fresh paid remaining depleted"
 			} else if isXAIFreeCooldown(credential, evidence, options) {
 				item.PlanType = evidence.PlanType
@@ -185,8 +192,8 @@ func initialItems(credentials []core.Credential, evidenceByAuthIndex map[string]
 				item.LongWindowResetAt = evidence.LongWindowResetAt
 				item.EvidenceFresh = true
 				item.Priority = xaiFreeDepletedPriority(options)
-				// Soft disable default: free_depleted_disabled=false clears host hard-disable.
-				item.Disabled = xaiFreeDepletedDisabled(options)
+				// option=false 只解本插件拥有的硬禁用；外部禁用保持。
+				applyDisabled(&item, xaiFreeDepletedDisabled(options), options)
 				item.Reason = "fresh remaining depleted"
 			} else if isXAIMonthlyAndWeeklyDepleted(credential, evidence) {
 				item.PlanType = evidence.PlanType
@@ -195,7 +202,7 @@ func initialItems(credentials []core.Credential, evidenceByAuthIndex map[string]
 				item.LongWindowResetAt = evidence.LongWindowResetAt
 				item.EvidenceFresh = true
 				item.Priority = xaiMonthlyAndWeeklyDepletedPriority(options)
-				item.Disabled = credential.Disabled || xaiMonthlyAndWeeklyDepletedDisabled(options)
+				applyDisabled(&item, credential.Disabled || xaiMonthlyAndWeeklyDepletedDisabled(options), options)
 				item.Reason = "fresh monthly and weekly depleted"
 			} else if isXAIWeeklyDepleted(credential, evidence) {
 				item.PlanType = evidence.PlanType
@@ -204,9 +211,8 @@ func initialItems(credentials []core.Credential, evidenceByAuthIndex map[string]
 				item.LongWindowResetAt = evidence.LongWindowResetAt
 				item.EvidenceFresh = true
 				item.Priority = xaiWeeklyDepletedPriority(options)
-				// 仅周限额耗尽：降优先级，不禁用。
-				// 不得继承宿主 free_depleted 的 Disabled=true，否则 free 刷新后若再 probe 到 weekly 会永久锁死。
-				item.Disabled = false
+				// 仅周限额耗尽：期望不禁用。只解本插件自己写下的禁用。
+				applyDisabled(&item, false, options)
 				item.Reason = "fresh weekly depleted"
 			} else if isAntigravityWeeklyDepleted(credential, evidence) {
 				item.PlanType = evidence.PlanType
@@ -215,7 +221,7 @@ func initialItems(credentials []core.Credential, evidenceByAuthIndex map[string]
 				item.LongWindowResetAt = evidence.LongWindowResetAt
 				item.EvidenceFresh = true
 				item.Priority = -1
-				item.Disabled = credential.Disabled || antigravityDepletedDisabled(options)
+				applyDisabled(&item, credential.Disabled || antigravityDepletedDisabled(options), options)
 				item.Reason = "fresh remaining depleted"
 			} else if evidence.Remaining != nil && evidence.ResetAt != nil {
 				item.PlanType = evidence.PlanType
@@ -387,8 +393,8 @@ func planFreshPositive(items []PlanItem, options Options) {
 		priority := startPriorityForProvider(planItemProvider(items[group[0]]), options)
 		for _, itemIndex := range group {
 			items[itemIndex].Priority = plannedPriority(items[itemIndex], priority, options)
-			// 禁用因额度耗尽的凭证，在探测到正向剩余额度后自动恢复启用并参与常规排序。
-			items[itemIndex].Disabled = false
+			// 正额度只解本插件拥有的禁用；外部禁用保持，优先级仍写入。
+			applyDisabled(&items[itemIndex], false, options)
 			items[itemIndex].Reason = "fresh remaining positive"
 			priority--
 			if priority < 1 {

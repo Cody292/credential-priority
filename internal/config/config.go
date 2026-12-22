@@ -48,8 +48,11 @@ type Config struct {
 	DisabledGroupSize int
 	// DisabledProbeInterval 兼容旧键 disabled_probe_interval；不再驱动 1h 冷冻调度。
 	DisabledProbeInterval time.Duration
-	ProviderOverrides     map[string]ProviderOverride
-	PriorityRules         PriorityRules
+	// PreserveExternalDisabled：开启后只写 priority、不改 Disabled；默认关闭时仍可按规则改 Disabled，
+	// 但恢复时仅解禁本插件拥有的禁用。
+	PreserveExternalDisabled bool
+	ProviderOverrides        map[string]ProviderOverride
+	PriorityRules            PriorityRules
 }
 
 // ProviderOverride 是按 provider 覆盖的可选配置。
@@ -98,22 +101,23 @@ type XAIPriorityRules struct {
 }
 
 type rawConfig struct {
-	Enabled               *bool                          `json:"enabled"`
-	AutoApply             *bool                          `json:"auto_apply"`
-	ProviderScope         *string                        `json:"provider_scope"`
-	SelectedProviders     selectedProviderList           `json:"selected_providers"`
-	AntigravityModelGroup *string                        `json:"antigravity_model_group"`
-	Interval              *rawDuration                   `json:"interval"`
-	ImmediateProbeLimit   *int                           `json:"immediate_probe_limit"`
-	MaxConcurrency        *int                           `json:"max_concurrency"`
-	MinChange             *int                           `json:"min_change"`
-	TopPriorityProbeCount *int                           `json:"top_priority_probe_count"`
-	ActiveGroupSize       *int                           `json:"active_group_size"`
-	ActiveGroupJitter     *rawDuration                   `json:"active_group_jitter"`
-	DisabledGroupSize     *int                           `json:"disabled_group_size"`
-	DisabledProbeInterval *rawDuration                   `json:"disabled_probe_interval"`
-	ProviderOverrides     map[string]rawProviderOverride `json:"provider_overrides"`
-	PriorityRules         *rawPriorityRules              `json:"priority_rules"`
+	Enabled                  *bool                          `json:"enabled"`
+	AutoApply                *bool                          `json:"auto_apply"`
+	ProviderScope            *string                        `json:"provider_scope"`
+	SelectedProviders        selectedProviderList           `json:"selected_providers"`
+	AntigravityModelGroup    *string                        `json:"antigravity_model_group"`
+	Interval                 *rawDuration                   `json:"interval"`
+	ImmediateProbeLimit      *int                           `json:"immediate_probe_limit"`
+	MaxConcurrency           *int                           `json:"max_concurrency"`
+	MinChange                *int                           `json:"min_change"`
+	TopPriorityProbeCount    *int                           `json:"top_priority_probe_count"`
+	ActiveGroupSize          *int                           `json:"active_group_size"`
+	ActiveGroupJitter        *rawDuration                   `json:"active_group_jitter"`
+	DisabledGroupSize        *int                           `json:"disabled_group_size"`
+	DisabledProbeInterval    *rawDuration                   `json:"disabled_probe_interval"`
+	PreserveExternalDisabled *bool                          `json:"preserve_external_disabled"`
+	ProviderOverrides        map[string]rawProviderOverride `json:"provider_overrides"`
+	PriorityRules            *rawPriorityRules              `json:"priority_rules"`
 }
 
 type rawProviderOverride struct {
@@ -262,7 +266,9 @@ func Default() Config {
 		// 不再作为默认 1h 冷冻调度语义（调度改用 Interval + ActiveGroupSize）。
 		DisabledGroupSize:     5,
 		DisabledProbeInterval: 0,
-		PriorityRules:         defaultPriorityRules(),
+		// PreserveExternalDisabled 默认 false：可按规则改 Disabled，但恢复时仅解禁本插件拥有的禁用。
+		PreserveExternalDisabled: false,
+		PriorityRules:            defaultPriorityRules(),
 	}
 }
 
@@ -343,6 +349,9 @@ func (raw rawConfig) apply(cfg Config) (Config, error) {
 	}
 	if raw.AutoApply != nil {
 		cfg.AutoApply = *raw.AutoApply
+	}
+	if raw.PreserveExternalDisabled != nil {
+		cfg.PreserveExternalDisabled = *raw.PreserveExternalDisabled
 	}
 	if raw.ProviderScope != nil {
 		providerScope, selectedFromScope, err := ParseProviderScopeValue(*raw.ProviderScope)
