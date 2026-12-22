@@ -61,7 +61,7 @@ jobs:
               --jq .body > "$release_notes_file"
           fi
           if gh release view "${tag}" >/dev/null 2>&1; then
-            gh release edit "${tag}" --target "${tag_sha}" --title "${tag}" --notes-file "$release_notes_file"
+            gh release edit "${tag}" --title "${tag}" --notes-file "$release_notes_file"
           else
             gh release create "${tag}" --target "${tag_sha}" --title "${tag}" --notes-file "$release_notes_file"
           fi
