@@ -30,6 +30,8 @@ type Runner interface {
 	Status(ctx context.Context) (StatusInfo, error)
 	LatestSnapshot(ctx context.Context) (apply.PlanSnapshot, error)
 	Diagnostics(ctx context.Context) (map[string]any, error)
+	Settings(ctx context.Context) (Settings, error)
+	Summary(ctx context.Context) (Summary, error)
 }
 
 // RunRequest 是资源页触发手动排序时的已解析请求。
@@ -83,11 +85,37 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleDiagnostics(w, r)
 	case path == "/snapshot/latest" && method == http.MethodGet:
 		h.handleSnapshot(w, r)
+	case path == "/settings" && method == http.MethodGet:
+		h.handleSettings(w, r)
+	case path == "/summary" && method == http.MethodGet:
+		h.handleSummary(w, r)
 	default:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "route not found"})
 	}
+}
+
+func (h *Handler) handleSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := h.runner.Settings(r.Context())
+	if err != nil {
+		h.writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(settings)
+}
+
+func (h *Handler) handleSummary(w http.ResponseWriter, r *http.Request) {
+	summary, err := h.runner.Summary(r.Context())
+	if err != nil {
+		h.writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(summary)
 }
 
 // handleStatus 返回静态 HTML 壳（Key 验证 + 只读概览/配置展示 + 手动排序入口）。

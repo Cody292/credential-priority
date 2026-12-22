@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sort"
 	"strings"
 
 	"credential-priority/internal/apply"
 	"credential-priority/internal/config"
+	"credential-priority/internal/host"
 	"credential-priority/internal/management"
 )
 
@@ -59,6 +61,8 @@ func (r *Runtime) registerManagement() []byte {
 			{Method: http.MethodPost, Path: "/plugins/credential-priority/run"},
 			{Method: http.MethodGet, Path: "/plugins/credential-priority/diagnostics"},
 			{Method: http.MethodGet, Path: "/plugins/credential-priority/snapshot/latest"},
+			{Method: http.MethodGet, Path: "/plugins/credential-priority/settings"},
+			{Method: http.MethodGet, Path: "/plugins/credential-priority/summary"},
 		},
 		Resources: []managementResource{
 			{Path: "/status", Menu: "Credential Priority", Description: "Shows credential priority status and audit summary."},
@@ -301,3 +305,87 @@ func (r managementRunner) Diagnostics(ctx context.Context) (map[string]any, erro
 }
 
 var _ management.Runner = managementRunner{}
+
+func (r managementRunner) Settings(ctx context.Context) (management.Settings, error) {
+	cfg, err := r.runtime.Config()
+	if err != nil {
+		return management.Settings{}, err
+	}
+	selected := cfg.SelectedProviders
+	if selected == nil {
+		selected = []string{}
+	}
+	rules := cfg.PriorityRules
+	return management.Settings{
+		Enabled:                  cfg.Enabled,
+		AutoApply:                cfg.AutoApply,
+		ProviderScope:            string(cfg.ProviderScope),
+		SelectedProviders:        selected,
+		AntigravityModelGroup:    string(cfg.AntigravityModelGroup),
+		Interval:                 formatDurationMinutes(cfg.Interval),
+		ImmediateProbeLimit:      cfg.ImmediateProbeLimit,
+		MaxConcurrency:           cfg.MaxConcurrency,
+		MinChange:                cfg.MinChange,
+		TopPriorityProbeCount:    cfg.TopPriorityProbeCount,
+		ActiveGroupSize:          cfg.ActiveGroupSize,
+		PreserveExternalDisabled: cfg.PreserveExternalDisabled,
+		PriorityRules: management.SettingsPriorityRule{
+			Enabled: rules.Enabled,
+			Antigravity: management.SettingsAntigravityRule{
+				StartPriority:    rules.Antigravity.StartPriority,
+				DepletedDisabled: rules.Antigravity.DepletedDisabled,
+			},
+			Codex: management.SettingsCodexRule{
+				StartPriority:        rules.Codex.StartPriority,
+				FreeDepletedPriority: rules.Codex.FreeDepletedPriority,
+				FreeDepletedDisabled: rules.Codex.FreeDepletedDisabled,
+				PaidDepletedDisabled: rules.Codex.PaidDepletedDisabled,
+			},
+			XAI: management.SettingsXAIRule{
+				StartPriority:                    rules.XAI.StartPriority,
+				FreeDepletedPriority:             rules.XAI.FreeDepletedPriority,
+				FreeDepletedDisabled:             rules.XAI.FreeDepletedDisabled,
+				FreeParticipatesPriority:         rules.XAI.FreeParticipatesPriority,
+				WeeklyDepletedPriority:           rules.XAI.WeeklyDepletedPriority,
+				MonthlyAndWeeklyDepletedPriority: rules.XAI.MonthlyAndWeeklyDepletedPriority,
+				MonthlyAndWeeklyDepletedDisabled: rules.XAI.MonthlyAndWeeklyDepletedDisabled,
+			},
+		},
+	}, nil
+}
+
+func (r managementRunner) Summary(ctx context.Context) (management.Summary, error) {
+	callbacks := r.runtime.hostCallbacks
+	if callbacks == nil {
+		return degradedSummary("host callbacks unavailable"), nil
+	}
+	files, err := callbacks.ListAuthFiles(ctx)
+	if err != nil {
+		return degradedSummary(err.Error()), nil
+	}
+	counts := make(map[string]int)
+	total := 0
+	for _, file := range files {
+		provider := strings.ToLower(strings.TrimSpace(file.Provider))
+		if provider == "" {
+			provider = "unknown"
+		}
+		counts[provider]++
+		total++
+	}
+	providers := make([]management.ProviderSummary, 0, len(counts))
+	for value, count := range counts {
+		providers = append(providers, management.ProviderSummary{Value: value, Count: count})
+	}
+	sort.Slice(providers, func(i, j int) bool { return providers[i].Value < providers[j].Value })
+	return management.Summary{Total: total, Providers: providers, Degraded: false}, nil
+}
+
+func degradedSummary(message string) management.Summary {
+	return management.Summary{
+		Total:     0,
+		Providers: []management.ProviderSummary{},
+		Degraded:  true,
+		Error:     host.RedactBytes([]byte(message)),
+	}
+}
