@@ -341,7 +341,7 @@ jobs:
   publish-release:
     name: Publish checksums and notes
     runs-on: ubuntu-latest
-    if: github.repository == 'Cody292/credential-priority' && github.actor == 'Cody292'
+    if: github.repository == 'Cody292/credential-priority' && github.actor == 'Cody292' && always()
     permissions:
       contents: write
     needs:
@@ -390,6 +390,12 @@ jobs:
 
           mkdir -p dist
           gh release download "${tag}" --pattern "${PLUGIN_NAME}_*.zip" --dir dist --clobber
+          shopt -s nullglob
+          assets=(dist/"${PLUGIN_NAME}"_*.zip)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "no ${PLUGIN_NAME} zip assets found for ${tag}" >&2
+            exit 1
+          fi
           (cd dist && sha256sum "${PLUGIN_NAME}"_*.zip > checksums.txt)
           gh release upload "${tag}" dist/checksums.txt --clobber
           gh release edit "${tag}" --title "${tag}" --notes-file "${RUNNER_TEMP}/release-notes.md"
