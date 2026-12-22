@@ -95,6 +95,7 @@ plugins:
       enabled: true
       priority: 10
       auto_apply: false
+      preserve_external_disabled: false
       provider_scope: "all"   # 或 "antigravity|codex|xai"
       antigravity_model_group: "gemini"
       priority_rules:
@@ -123,6 +124,7 @@ plugins:
 | `enabled` | 单插件开关；还需要全局 `plugins.enabled: true` 且动态库注册成功。与 `priority_rules.enabled` 语义独立。 |
 | `priority` | CPA 宿主加载与执行插件的顺序，数值越大优先级越高。 |
 | `auto_apply` | 是否由定时器自动执行并写回排序结果，默认 `false`。 |
+| `preserve_external_disabled` | 默认 `false`：仍可按规则改 `Disabled`，但恢复时仅解禁本插件拥有的禁用（`DisabledOwned`），外部写入的禁用保持不动。设为 `true` 时只写 `priority`，完全不改 `Disabled`。 |
 | `provider_scope` | `all` 处理全部当前支持的提供商；也可填单个或多个提供商，多个用 `\|` 分隔，例如 `antigravity\|codex\|xai`。兼容旧配置 `selected` + `selected_providers`。 |
 | `antigravity_model_group` | Antigravity 配额模型组，支持 `gemini`、`claude_gpt` 与 `gemini_4_argon`。 |
 | `priority_rules.enabled` | 是否启用自定义排序规则；关闭时使用内置排序策略（默认也不因耗尽硬禁用）。与顶层 `enabled` 独立。用户的显式配置不会被默认迁移覆盖。 |
@@ -196,8 +198,16 @@ xAI 规则
 - `GET /v0/resource/plugins/credential-priority/status`
   返回静态 HTML 壳。浏览器侧用 Management Key 拉取只读数据与执行记录，并调用 management 路径手动排序。**无插件页内配置保存控件。**
 
+**CPAMP 嵌入与密钥**：页面检测到 `window.parent.__CPAMP_PLUGIN_HOST__` 时，说明运行在 CPAMP 插件宿主内，此时跳过 Management Key 输入，也不在请求里发送 `Authorization` 头（由宿主转发）。在原生 CPA 下仍需填写 Management Key，请求照常携带 `Authorization`。原生 CPA 下可用「记住密钥」把 Management Key 缓存在浏览器；认证失败会清除缓存密钥并重新弹出输入框。
+
 ### 管理 API（动态，需密钥）
 
+插件自有路由由 `management.register` 注册，经 `/v0/management/plugins/credential-priority/...` 访问：
+
+- `GET /v0/management/plugins/credential-priority/settings`
+  返回插件当前生效的配置快照（snake_case 字段，含 `priority_rules`）。
+- `GET /v0/management/plugins/credential-priority/summary`
+  返回聚合后的凭据概览；宿主 `host.auth.list` 失败时仍返回 HTTP 200，并以 degraded 状态降级展示。
 - `POST /v0/management/plugins/credential-priority/run?mode=apply&provider_scope=all&antigravity_model_group=gemini`
   手动触发探测、规划并写回凭证优先级。
 - `POST /v0/management/plugins/credential-priority/run?mode=apply&provider=antigravity&antigravity_model_group=claude_gpt`
@@ -210,6 +220,8 @@ xAI 规则
   导出脱敏诊断信息。
 - `GET /v0/management/plugins/credential-priority/snapshot/latest`
   获取最近一次运行的脱敏决策快照。
+
+插件页在原生 CPA 下会回退调用宿主路径读取只读数据：`GET /v0/management/plugins/credential-priority/config` 回退到宿主 `config`，凭据概览回退到宿主原生 `GET /v0/management/auth-files`。`/v0/management/auth-files` 是宿主原生接口，不是插件注册的路由，仅作回退调用。
 
 ## 许可证
 

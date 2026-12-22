@@ -89,6 +89,7 @@ plugins:
       enabled: true
       priority: 10
       auto_apply: false
+      preserve_external_disabled: false
       provider_scope: "all"   # or "antigravity|codex|xai"
       antigravity_model_group: "gemini"
       priority_rules:
@@ -115,6 +116,7 @@ plugins:
 | `enabled` | Per-plugin switch. Global `plugins.enabled: true` and successful dynamic library registration are also required. Independent of `priority_rules.enabled`. |
 | `priority` | CPA plugin loading and execution order. Higher values run earlier. |
 | `auto_apply` | Enables scheduled execution and write-back. Default: `false`. |
+| `preserve_external_disabled` | Default `false`: `Disabled` may still be changed by rules, but recovery only re-enables disabled states this plugin owns (`DisabledOwned`); externally set disabled states stay untouched. When `true`, only `priority` is written and `Disabled` is never modified. |
 | `provider_scope` | `all` handles every currently supported provider; or list one or more providers separated by `\|`, e.g. `antigravity\|codex\|xai`. Legacy `selected` + `selected_providers` remains supported. |
 | `antigravity_model_group` | Antigravity quota group: `gemini`, `claude_gpt`, or `gemini_4_argon`. |
 | `priority_rules.enabled` | Enables custom priority rules. When disabled, built-in sorting is used (which also does not hard-disable on depletion by default). Independent of top-level `enabled`. Explicit user configurations will not be overwritten by default migrations. |
@@ -188,8 +190,16 @@ The plugin registers **resources** (static shell) and **routes** (dynamic APIs) 
 - `GET /v0/resource/plugins/credential-priority/status`
   Returns a static HTML shell. The browser uses the Management Key for read-only data, run history, and management-path manual runs. **No in-page config save controls.**
 
+**CPAMP embedding and the key**: when the page detects `window.parent.__CPAMP_PLUGIN_HOST__`, it is running inside a CPAMP plugin host. In that case the Management Key input is skipped and no `Authorization` header is sent (the host forwards the request). Under native CPA you still enter the Management Key, and requests carry `Authorization` as usual. Under native CPA, "Remember key" can cache the Management Key in the browser; auth failure clears the cached key and reopens the prompt.
+
 ### Management API (dynamic, key required)
 
+Plugin-owned routes are registered through `management.register` and reached at `/v0/management/plugins/credential-priority/...`:
+
+- `GET /v0/management/plugins/credential-priority/settings`
+  Returns the plugin's effective config snapshot (snake_case fields, including `priority_rules`).
+- `GET /v0/management/plugins/credential-priority/summary`
+  Returns an aggregated credential overview; if host `host.auth.list` fails, it still responds HTTP 200 and degrades with a degraded status.
 - `POST /v0/management/plugins/credential-priority/run?mode=apply&provider_scope=all&antigravity_model_group=gemini`
   Manual probe, plan, and write-back of credential priorities.
 - `POST /v0/management/plugins/credential-priority/run?mode=apply&provider=antigravity&antigravity_model_group=claude_gpt`
@@ -202,6 +212,8 @@ The plugin registers **resources** (static shell) and **routes** (dynamic APIs) 
   Exports redacted diagnostics.
 - `GET /v0/management/plugins/credential-priority/snapshot/latest`
   Returns the latest redacted decision snapshot.
+
+Under native CPA, the plugin page falls back to host paths for read-only data: `GET /v0/management/plugins/credential-priority/config` falls back to the host `config`, and the credential overview falls back to the host-native `GET /v0/management/auth-files`. `/v0/management/auth-files` is a host-native endpoint, not a plugin-registered route, and is only called as a fallback.
 
 ## License
 
