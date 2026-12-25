@@ -26,7 +26,7 @@ Credential Priority is a CLIProxyAPI (CPA) plugin that automatically adjusts cre
 - Provider rules are independent: Antigravity, Codex, and xAI do not share start priorities or depletion behavior.
 - Status pages, diagnostics, snapshots, and logs expose only redacted credential information.
 - **Automatic priority and rules** are edited via CPA **Plugin Manager visual ConfigFields** (recommended), or host `config.yaml` / `plugins.configs.credential-priority`.
-- **Plugin page** supports Management Key verification, overview (read-only effective config), run history (last 5), help, and manual apply (management routes). **It does not save config on the plugin page.**
+- **Plugin page** supports Management Key verification, overview (read-only effective config), run history (last 5, including a per-run summary), help, and manual apply (management routes). **It does not save config on the plugin page.**
 
 ## Workflow
 

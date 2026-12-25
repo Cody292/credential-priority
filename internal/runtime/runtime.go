@@ -31,6 +31,7 @@ type Runtime struct {
 	latestResult    apply.Result
 	latestAudit     string
 	runHistory      []RunHistoryEntry
+	snapshotSeq     uint64
 	lastAutoApplyAt time.Time
 	worker          *tickerWorker
 	shutdown        bool
@@ -121,6 +122,7 @@ func (r *Runtime) snapshotRunEntry(result apply.Result, audit string, entry RunH
 		history = append(history, r.runHistory[i])
 	}
 	r.runHistory = history
+	r.snapshotSeq++
 }
 
 func (r *Runtime) currentRunSnapshot() (apply.Result, string) {
@@ -173,7 +175,7 @@ func registrationResult() RegisterResult {
 		SchemaVersion: 1,
 		Metadata: Metadata{
 			Name:             config.PluginID,
-			Version:          "1.1.14",
+			Version:          "1.1.15",
 			Author:           "CPA Plugins",
 			GitHubRepository: "https://github.com/Cody292/credential-priority",
 			Description:      "Fresh evidence based credential priority management API.",
@@ -300,19 +302,31 @@ func (r *Runtime) runAuto(ctx context.Context, scope config.ProviderScope, provi
 		cfg.ProviderScope = config.ProviderScopeSelected
 		cfg.SelectedProviders = append([]string(nil), providers...)
 	}
+	r.mu.Lock()
+	beforeSeq := r.snapshotSeq
+	r.mu.Unlock()
 	runErr := r.runAutoParallelProviders(taskCtx, TaskRequest{Config: cfg, Trigger: TriggerAutoApply})
 	if runErr != nil {
-		// 取消/失败都不推进 last：否则会出现「无 history 却进入 15m 冷却」。
+		// 取消/超时不推进 last；其余失败推进 last，避免 nextAutoApplyWait 退化为 1s 循环。
 		if !errors.Is(runErr, context.Canceled) && !errors.Is(runErr, context.DeadlineExceeded) {
-			r.snapshotRunEntry(apply.Result{}, runErr.Error(), RunHistoryEntry{
-				Kind:    "auto_apply",
-				Trigger: string(TriggerAutoApply),
-				Message: "auto_apply error: " + runErr.Error(),
-			})
+			// 并行 provider 流程已写入详细 history 时，不得用空 apply.Result{} 覆盖。
+			r.mu.Lock()
+			wroteDetailed := r.snapshotSeq != beforeSeq
+			r.mu.Unlock()
+			if !wroteDetailed {
+				r.snapshotRunEntry(apply.Result{}, runErr.Error(), RunHistoryEntry{
+					Kind:    "auto_apply",
+					Trigger: string(TriggerAutoApply),
+					Message: "auto_apply error: " + runErr.Error(),
+				})
+			}
+			r.mu.Lock()
+			r.lastAutoApplyAt = r.clock.Now().UTC()
+			r.mu.Unlock()
 		}
 		return fmt.Errorf("run %s: %w", TriggerAutoApply, runErr)
 	}
-	// 仅成功路径推进 last（snapshot 已在 runAutoParallelProviders 内完成）。
+	// 成功路径推进 last（snapshot 已在 runAutoParallelProviders 内完成）。
 	r.mu.Lock()
 	r.lastAutoApplyAt = r.clock.Now().UTC()
 	r.mu.Unlock()

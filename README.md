@@ -32,7 +32,7 @@ CLIProxyAPI (CPA) 凭证优先级自动调整插件。插件 ID、动态库基�
 - 不同提供商的排序规则彼此独立，Antigravity、Codex 与 xAI 不共享起始优先级或额度耗尽策略。
 - 状态页、诊断、快照与日志只输出脱敏后的凭证信息。
 - **自动优先级与规则**通过 CPA **插件管理可视化配置字段**（`ConfigFields`）编辑；也可直接改 `config.yaml` / `plugins.configs.credential-priority`。
-- **插件页**支持 Management Key 验证、概览（只读生效配置）、执行记录（近 5 次）、帮助，以及手动 apply（management 路径）；**不在插件页内保存配置**。
+- **插件页**支持 Management Key 验证、概览（只读生效配置）、执行记录（近 5 次，含每次运行摘要）、帮助，以及手动 apply（management 路径）；**不在插件页内保存配置**。
 
 ## 工作流程
 
