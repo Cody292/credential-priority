@@ -15,6 +15,7 @@ import (
 	"credential-priority/internal/core"
 	"credential-priority/internal/host"
 	"credential-priority/internal/priority"
+	"credential-priority/internal/provider"
 	"credential-priority/internal/schedule"
 	"credential-priority/internal/state"
 )
@@ -41,7 +42,7 @@ func (r *Runtime) runProductionTask(ctx context.Context, request TaskRequest) er
 	credentials, accountIDs := credentialsFromAuthFiles(files)
 	credentials = filterCredentialsByProvider(credentials, request.Config)
 	credentials = filterCredentialsByAuthIndex(credentials, request.AuthIndexes)
-	credentials, authMaterials, err := enrichCredentialsFromAuthDocuments(ctx, client, credentials)
+	credentials, authMaterials, skippedAuths, err := enrichCredentialsFromAuthDocuments(ctx, client, credentials)
 	if err != nil {
 		return err
 	}
@@ -76,6 +77,7 @@ func (r *Runtime) runProductionTask(ctx context.Context, request TaskRequest) er
 			Skipped:   result.Skipped,
 			Providers: providerEntries,
 			Message:   "dry-run plan generated",
+			Detail:    skippedAuthDetail(skippedAuths),
 		})
 		return nil
 	}
@@ -91,6 +93,9 @@ func (r *Runtime) runProductionTask(ctx context.Context, request TaskRequest) er
 	}
 	providerEntries := runHistoryProvidersFromResult(result)
 	summary := fmt.Sprintf("apply credentials=%d succeeded=%d failed=%d skipped=%d", result.Attempted+result.Skipped, result.Succeeded, result.Failed, result.Skipped)
+	if len(skippedAuths) > 0 {
+		summary += fmt.Sprintf("; unreadables=%d", len(skippedAuths))
+	}
 	r.snapshotRunEntry(result, summary, RunHistoryEntry{
 		Kind:      "apply",
 		Trigger:   string(request.Trigger),
@@ -100,6 +105,7 @@ func (r *Runtime) runProductionTask(ctx context.Context, request TaskRequest) er
 		Skipped:   result.Skipped,
 		Providers: providerEntries,
 		Message:   summary,
+		Detail:    skippedAuthDetail(skippedAuths),
 	})
 	return nil
 }
@@ -120,7 +126,7 @@ func (r *Runtime) runAutoParallelProviders(ctx context.Context, request TaskRequ
 	allCredentials, accountIDs := credentialsFromAuthFiles(files)
 	allCredentials = filterCredentialsByProvider(allCredentials, request.Config)
 	allCredentials = filterCredentialsByAuthIndex(allCredentials, request.AuthIndexes)
-	allCredentials, authMaterials, err := enrichCredentialsFromAuthDocuments(ctx, client, allCredentials)
+	allCredentials, authMaterials, skippedAuths, err := enrichCredentialsFromAuthDocuments(ctx, client, allCredentials)
 	if err != nil {
 		return err
 	}
@@ -131,10 +137,15 @@ func (r *Runtime) runAutoParallelProviders(ctx context.Context, request TaskRequ
 
 	providers := autoProvidersFromCredentials(allCredentials, request.Config)
 	if len(providers) == 0 {
-		r.snapshotRunEntry(apply.Result{}, "auto_apply no supported providers", RunHistoryEntry{
+		message := "auto_apply no supported providers"
+		if len(skippedAuths) > 0 {
+			message = "auto_apply unreadables skipped all"
+		}
+		r.snapshotRunEntry(apply.Result{}, message, RunHistoryEntry{
 			Kind:    "auto_apply",
 			Trigger: string(TriggerAutoApply),
-			Message: "auto_apply no supported providers",
+			Message: message,
+			Detail:  skippedAuthDetail(skippedAuths),
 		})
 		return nil
 	}
@@ -218,6 +229,9 @@ func (r *Runtime) runAutoParallelProviders(ctx context.Context, request TaskRequ
 		})
 	}
 	summary := "auto_apply parallel: " + strings.Join(parts, "; ")
+	if len(skippedAuths) > 0 {
+		summary += fmt.Sprintf("; unreadables=%d", len(skippedAuths))
+	}
 	result := apply.Result{Attempted: attempted, Succeeded: succeeded, Failed: failed, Skipped: skipped}
 	// 先写 history，再 SaveAtomic：避免 SaveAtomic/ctx 失败导致「无记录却算跑过」。
 	r.snapshotRunEntry(result, summary, RunHistoryEntry{
@@ -229,6 +243,7 @@ func (r *Runtime) runAutoParallelProviders(ctx context.Context, request TaskRequ
 		Skipped:   skipped,
 		Providers: providerEntries,
 		Message:   summary,
+		Detail:    skippedAuthDetail(skippedAuths),
 	})
 	if err := store.SaveAtomic(ctx); err != nil {
 		return err
@@ -237,6 +252,21 @@ func (r *Runtime) runAutoParallelProviders(ctx context.Context, request TaskRequ
 }
 
 // runHistoryProvidersFromResult 将 apply 结果按提供商分桶，供执行记录 UI 与自动排序对齐展示。
+func skippedAuthDetail(skipped []skippedAuth) string {
+	if len(skipped) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(skipped))
+	for _, item := range skipped {
+		label := item.Name
+		if label == "" {
+			label = item.AuthIndex
+		}
+		parts = append(parts, fmt.Sprintf("%s (%s): %v", label, item.AuthIndex, item.Err))
+	}
+	return strings.Join(parts, "\n")
+}
+
 func runHistoryProvidersFromResult(result apply.Result) []RunHistoryProvider {
 	order := []string{string(core.ProviderAntigravity), string(core.ProviderCodex), string(core.ProviderXAI)}
 	buckets := make(map[string]*RunHistoryProvider, len(order))
@@ -546,19 +576,7 @@ func filterCredentialsByProvider(credentials []core.Credential, cfg config.Confi
 }
 
 func filterProvider(credential core.Credential) core.Provider {
-	if credential.Provider != "" {
-		return credential.Provider
-	}
-	switch credential.Type {
-	case core.CredentialTypeCodex:
-		return core.ProviderCodex
-	case core.CredentialTypeAntigravity:
-		return core.ProviderAntigravity
-	case core.CredentialTypeXAI:
-		return core.ProviderXAI
-	default:
-		return core.ProviderUnknown
-	}
+	return provider.DetectProvider(credential)
 }
 
 func credentialsFromAuthFiles(files []host.AuthFile) ([]core.Credential, map[string]string) {

@@ -22,11 +22,14 @@ Credential Priority is a CLIProxyAPI (CPA) plugin that automatically adjusts cre
 
 - Reuses CPA credential, proxy, and write-back flows through `host.auth.list`, `host.auth.get`, `host.auth.get_runtime`, and `host.auth.save`.
 - Generates priority changes only from fresh and ready evidence collected in the current run.
-- Currently supports Antigravity, Codex, and xAI credentials; additional providers may be added later.
+- Currently supports Antigravity, Codex, and xAI credentials; additional providers may be added later. Only these supported credentials take part in auto-sort; unsupported credentials (such as openai-compatible or WorkBuddy) are no longer fetched, provider names are matched case-insensitively, and common aliases (`x-ai`, `XAI`) are recognized.
+- If a credential's auth file is missing or temporarily unreadable, auto-sort skips that credential and continues with the rest instead of failing the whole round; the skipped count and reason are shown in the run history.
 - Provider rules are independent: Antigravity, Codex, and xAI do not share start priorities or depletion behavior.
 - Status pages, diagnostics, snapshots, and logs expose only redacted credential information.
 - **Automatic priority and rules** are edited via CPA **Plugin Manager visual ConfigFields** (recommended), or host `config.yaml` / `plugins.configs.credential-priority`.
 - **Plugin page** supports Management Key verification, overview (read-only effective config), run history (last 5, including a per-run summary), help, and manual apply (management routes). **It does not save config on the plugin page.**
+- Run history cards display a human-readable summary in the current UI language (e.g. "Auto sort: Codex attempted 0, succeeded 0, failed 0, skipped 1") instead of the raw English machine format; the original error is kept under "Details" for troubleshooting.
+- When no probes are due or there is nothing to write back, the history card is kept and explains why it was skipped, without affecting manual sorting.
 
 ## Workflow
 
@@ -34,7 +37,8 @@ Credential Priority is a CLIProxyAPI (CPA) plugin that automatically adjusts cre
 Load plugin
   -> Read plugins.configs.credential-priority config
   -> Fetch CPA credential list through host.auth.list
-  -> Filter currently supported providers by provider_scope (all or antigravity|codex|xai)
+  -> Filter currently supported providers by provider_scope (all or antigravity|codex|xai); unsupported credentials are not fetched, provider names are matched case-insensitively, and common aliases (x-ai, XAI) are recognized
+       - Credentials with a missing or temporarily unreadable auth file are skipped and the rest continue; skipped count and reason are shown in run history
        - Antigravity: probe remaining quota for the selected model group
        - Codex: probe availability by account plan and quota state (falls back to credential plan configuration if omitted in response)
         - xAI: FetchPlan (settings / billing / JWT) classifies free/paid; auto no longer multi-model chat probes
@@ -44,6 +48,7 @@ Load plugin
   -> Decide whether to write back by run mode
        - apply: write priority and enabled state through host.auth.save
        - preview: update status, diagnostics, snapshot, and logs only
+       - When no probes are due or there is nothing to write back, keep the run history card with the skip reason; manual sorting is unaffected
   -> Show redacted statistics, audit summary, and sorting result on the management page
 ```
 

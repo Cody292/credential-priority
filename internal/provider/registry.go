@@ -77,6 +77,11 @@ func (s probeStrategy) evaluate(credential core.Credential) Result {
 	}
 }
 
+// DetectProvider 解析凭证 provider/type 并归一化为标准 provider 值。
+func DetectProvider(credential core.Credential) core.Provider {
+	return detectProvider(credential)
+}
+
 func detectProvider(credential core.Credential) core.Provider {
 	providerText := normalized(string(credential.Provider))
 	provider := normalizeProvider(providerText)

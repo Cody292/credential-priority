@@ -28,11 +28,13 @@ CLIProxyAPI (CPA) 凭证优先级自动调整插件。插件 ID、动态库基�
 
 - 通过宿主回调 `host.auth.list`、`host.auth.get`、`host.auth.get_runtime`、`host.auth.save` 复用 CPA 的凭证、代理和写入链路。
 - 只对本轮最新且可用的探测证据生成排序变更，避免用过期缓存调整凭证状态。
-- 当前支持 Antigravity、Codex 与 xAI 凭证；后续可扩展其他提供商配置。
+- 仅 Antigravity、Codex 与 xAI 凭证参与自动排序；不支持的凭证（如 openai-compatible、WorkBuddy 等）不再读取认证文件，提供商名称大小写与常见别名（如 `x-ai`、`XAI`）均可正确识别；后续可扩展其他提供商配置。
 - 不同提供商的排序规则彼此独立，Antigravity、Codex 与 xAI 不共享起始优先级或额度耗尽策略。
 - 状态页、诊断、快照与日志只输出脱敏后的凭证信息。
 - **自动优先级与规则**通过 CPA **插件管理可视化配置字段**（`ConfigFields`）编辑；也可直接改 `config.yaml` / `plugins.configs.credential-priority`。
 - **插件页**支持 Management Key 验证、概览（只读生效配置）、执行记录（近 5 次，含每次运行摘要）、帮助，以及手动 apply（management 路径）；**不在插件页内保存配置**。
+- 自动排序遇到单个凭证的认证文件缺失或暂时不可读时，只跳过该凭证并继续处理其余凭证，不中断整轮；跳过数量与原因显示在执行记录中。
+- 执行记录卡片按当前界面语言显示可读摘要（如「自动排序：Codex 尝试 0，成功 0，失败 0，跳过 1」），不再直接显示英文机器格式，原始错误保留在「详情」中；本轮无到期探测或无需写回变更时仍保留卡片并说明跳过原因，不影响手动排序。
 
 ## 工作流程
 
@@ -40,13 +42,16 @@ CLIProxyAPI (CPA) 凭证优先级自动调整插件。插件 ID、动态库基�
 加载插件
   -> 读取 plugins.configs.credential-priority 配置
   -> 通过 host.auth.list 获取 CPA 凭证列表
+  -> 仅筛选受支持的提供商（大小写不敏感，识别 x-ai、XAI 等别名）；不支持的凭证不读取认证文件
   -> 按 provider_scope（all 或 antigravity|codex|xai）筛选当前支持的提供商
        - Antigravity：按所选模型组探测剩余额度
        - Codex：按账号计划与额度状态探测可用性（缺失计划类型时结合凭证配置准确解析额度窗口）
         - xAI：FetchPlan（settings / billing / JWT）识别 free/paid；auto 不再 chat 多模型探额度
              业务额度由 usage.handle 累计；30 分钟内 2 次 429 → free 软禁用；401 AuthInvalid → 硬禁用
              Free 默认不参与优先级排序（free_participates_priority 默认 false）
+  -> 单个凭证认证文件缺失或暂时不可读时跳过该凭证并继续，不中断整轮
   -> 只使用本轮最新且可用的探测证据生成排序计划
+  -> 无到期探测或无需写回变更时保留执行记录卡片并说明跳过原因，不影响手动排序
   -> 根据运行模式决定是否写回
        - apply：通过 host.auth.save 写回优先级与启用状态
        - preview：仅更新状态、诊断、快照与日志

@@ -117,6 +117,7 @@ type RunHistoryEntry struct {
 	Skipped    int                    `json:"skipped"`
 	Providers  []RunHistoryProvider   `json:"providers,omitempty"`
 	Message    string                 `json:"message,omitempty"`
+	Detail     string                 `json:"detail,omitempty"`
 }
 
 // RunHistoryProvider 是单次执行中某个提供商的计数。

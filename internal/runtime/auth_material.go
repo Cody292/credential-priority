@@ -21,14 +21,28 @@ type authMaterial struct {
 	userID      string // 仅 sub/subject/user_id，供 x-userid
 }
 
-func enrichCredentialsFromAuthDocuments(ctx context.Context, client *host.Client, credentials []core.Credential) ([]core.Credential, map[string]authMaterial, error) {
-	enriched := append([]core.Credential(nil), credentials...)
+type skippedAuth struct {
+	AuthIndex string
+	Name      string
+	Provider  string
+	Err       error
+}
+
+func enrichCredentialsFromAuthDocuments(ctx context.Context, client *host.Client, credentials []core.Credential) ([]core.Credential, map[string]authMaterial, []skippedAuth, error) {
+	enriched := make([]core.Credential, 0, len(credentials))
 	materials := make(map[string]authMaterial, len(credentials))
-	for index, credential := range enriched {
+	skipped := make([]skippedAuth, 0)
+	for _, credential := range credentials {
 		rawJSON, err := readCredentialAuthJSON(ctx, client, credential.AuthIndex)
 		if err != nil {
-			return nil, nil, err
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, nil, nil, err
+			}
+			skipped = append(skipped, skippedAuth{AuthIndex: credential.AuthIndex, Name: credential.Name, Provider: string(credential.Provider), Err: err})
+			continue
 		}
+		enriched = append(enriched, credential)
+		index := len(enriched) - 1
 		if len(rawJSON) > 0 {
 			enriched[index].RawJSON = rawJSON
 			enriched[index].PriorityMissing = enriched[index].PriorityMissing || topLevelFieldMissing(rawJSON, "priority")
@@ -49,7 +63,7 @@ func enrichCredentialsFromAuthDocuments(ctx context.Context, client *host.Client
 			userID:      userIDFromJSON(rawJSON),
 		}
 	}
-	return enriched, materials, nil
+	return enriched, materials, skipped, nil
 }
 
 func planTypeFromJSON(raw json.RawMessage) core.PlanType {
